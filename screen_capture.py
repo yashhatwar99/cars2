@@ -4,23 +4,17 @@ import mss
 
 sct = mss.mss()
 
+monitor = {
+    "top": 190,
+    "left": 354,
+    "width": 1212,
+    "height": 680
+}
+
 def get_screen():
-    monitor = sct.monitors[1]   # full screen
-    
-    img = np.array(sct.grab(monitor))   # capture screen
-    
-    img = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)   # convert to grayscale
-    
-    img = cv2.resize(img, (84, 84))   # resize
-    
+    img = np.array(sct.grab(monitor))
+    img = img[:, :, :3]
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    img = cv2.resize(img, (84, 84))
+    img = img / 255.0
     return img
-
-while True:
-    frame = get_screen()
-    
-    cv2.imshow("AI View", frame)   # show processed image
-    
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
-
-cv2.destroyAllWindows()

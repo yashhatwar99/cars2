@@ -1,17 +1,19 @@
-import cv2
-def process_frame(frame):
-    # crop first (important)
-    h, w = frame.shape[:2]
-    frame = frame[int(h*0.25):int(h*0.75), int(w*0.05):int(w*0.95)]
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
-    # grayscale
-    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+class SimpleNN(nn.Module):
+    def __init__(self):
+        super(SimpleNN, self).__init__()
 
-    # resize
-    frame = cv2.resize(frame, (84, 84))
+        self.fc1 = nn.Linear(7056, 256)
+        self.fc2 = nn.Linear(256, 128)
+        self.fc3 = nn.Linear(128, 3)
 
-    # normalize
-    frame = frame / 255.0
+    def forward(self, x):
+        x = F.relu(self.fc1(x))
+        x = F.relu(self.fc2(x))
+        x = self.fc3(x)
+        return F.softmax(x, dim=1)
 
-    return frame
-
+model = SimpleNN()
