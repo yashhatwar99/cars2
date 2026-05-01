@@ -26,10 +26,10 @@ def draw_score_region(frame):
 
     h, w = frame.shape[:2]
 
-    top = 40
-    bottom = 100
-    left =330
-    right = 520
+    top = 45
+    bottom = 130
+    left = 700
+    right = 1060
 
     # rectangle
     cv2.rectangle(frame, (left, top), (right, bottom), (0,255,0), 2)
