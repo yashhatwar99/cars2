@@ -7,6 +7,19 @@ import torch.nn.functional as F
 import time
 import pyautogui
 import random
+import pickle
+import os
+
+
+epsilon = 0.3
+episode_count = 0
+
+
+fuel_cooldown = False
+fuel_time = 0
+fuel_pick_times = []
+
+
 
 # -----------------------------
 # MODEL
@@ -26,6 +39,17 @@ class SimpleNN(nn.Module):
         return x
 
 model = SimpleNN()
+top_episodes = []
+current_episode = []
+
+if os.path.exists("model.pth"):
+    model.load_state_dict(torch.load("model.pth"))
+    print("Model loaded")
+
+if os.path.exists("data.pkl"):
+    with open("data.pkl", "rb") as f:
+        top_episodes = pickle.load(f)
+    print("Training data loaded")
 
 optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 loss_fn = nn.CrossEntropyLoss()
@@ -33,8 +57,6 @@ loss_fn = nn.CrossEntropyLoss()
 # -----------------------------
 # MEMORY
 # -----------------------------
-top_episodes = []
-current_episode = []
 
 # -----------------------------
 # SCREEN CAPTURE
@@ -47,6 +69,50 @@ monitor = {
     "width": 1212,
     "height": 680
 }
+
+def is_fuel_green(color):
+    r, g, b = color
+    return (g > 200 and r < 80 and b < 80)
+
+def detect_fuel_pick(frame, current_time):
+    global fuel_cooldown, fuel_time, fuel_pick_times
+
+    x, y = 246, 27
+    color = get_pixel_color(frame, x, y)
+
+    if not fuel_cooldown and is_fuel_green(color):
+        fuel_pick_times.append(current_time)
+        fuel_cooldown = True
+        fuel_time = current_time
+
+        print("Fuel picked!")
+
+        return True
+
+    if fuel_cooldown and (current_time - fuel_time > 3):
+        fuel_cooldown = False
+
+    return False
+
+
+
+
+def get_death_region(frame):
+    return frame[45:130, 700:1060]
+
+def detect_death_simple(region):
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+
+    edges = cv2.Canny(gray, 50, 150)
+
+    score = np.sum(edges)
+
+    print("Edge Score:", score)  # debug
+
+    if score > 1000000:
+        return "DOWN"
+    else:
+        return "FUEL"
 
 def get_screen():
     img = np.array(sct.grab(monitor))
@@ -115,7 +181,11 @@ def take_action(action):
 # TRAINING
 # -----------------------------
 def train_model():
+    # for episode in top_episodes:
+    max_score = max(e["score"] for e in top_episodes)
+
     for episode in top_episodes:
+        weight = episode["score"] / max_score
         for state, action in episode["data"]:
 
             state = torch.tensor(state, dtype=torch.float32).unsqueeze(0)
@@ -123,18 +193,25 @@ def train_model():
 
             output = model(state)
 
-            loss = loss_fn(output, target)
-
+            loss = loss_fn(output, target) * weight
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
 
+def save_all():
+    torch.save(model.state_dict(), "model.pth")
+
+    with open("data.pkl", "wb") as f:
+        pickle.dump(top_episodes, f)
+
+    print("Saved model + data")
 # -----------------------------
 # MAIN LOOP
 # -----------------------------
 episode_start_time = time.time()
 game_over_time = None
 episode_active = True
+death_detected = False
 
 while True:
     start = time.time()
@@ -151,20 +228,22 @@ while True:
     if state == "PLAYING":
 
         if not episode_active:
+            death_detected = False
+            fuel_pick_times.clear()   # 🔥 reset
             episode_start_time = time.time()
             episode_active = True
 
         processed_frame, _ = get_screen()
-        flat = processed_frame.flatten()
-
+        flat = (processed_frame * 255).astype(np.uint8).flatten()
         # 20% random
-        if random.random() < 0.2:
-            action = random.randint(0, 2)
+        if random.random() < epsilon:
+            action = random.choices([0,1,2], weights=[2,5,1])[0]
         else:
-            tensor = torch.tensor(flat, dtype=torch.float32).unsqueeze(0)
+            tensor = torch.tensor(flat, dtype=torch.float32).unsqueeze(0) / 255.0
             output = model(tensor)
             action = torch.argmax(output).item()
-
+        current_time = time.time() - episode_start_time
+        fuel_picked = detect_fuel_pick(raw_frame, current_time)
         take_action(action)
         current_episode.append((flat, action))
 
@@ -175,8 +254,9 @@ while True:
 
         if episode_active:
             # save ONCE
+            prev_fuel_times = fuel_pick_times.copy()
             episode_score = time.time() - episode_start_time
-            print(f"Episode Score: {episode_score:.2f} seconds")
+            print(f"Score: {episode_score:.2f}s | Epsilon: {epsilon:.3f}")
 
             top_episodes.append({
                 "score": episode_score,
@@ -185,9 +265,19 @@ while True:
 
             top_episodes[:] = sorted(
                 top_episodes, key=lambda x: x["score"], reverse=True
-            )[:100]
+            )[:5]
 
-            train_model()
+            # train_model()
+
+            episode_count += 1
+
+            if episode_count % 2 == 0:
+                for _ in range(3):
+                    train_model()
+
+
+            save_all()
+            epsilon = max(0.1, epsilon * 0.997)
 
             current_episode = []
             episode_active = False
@@ -195,8 +285,19 @@ while True:
             game_over_time = time.time()
 
         # wait 3 sec then click repeatedly
-        if game_over_time and (time.time() - game_over_time > 3):
+        if game_over_time and (time.time() - game_over_time > 3) and not death_detected:
+            death_detected = True
 
+            # 🔥 Detect death ONLY ONCE here
+            death_region = get_death_region(raw_frame)
+            death_type = detect_death_simple(death_region)
+
+            print("Final Death Type:", death_type)
+
+            # Optional debug
+            # cv2.imshow("Death Region", death_region)
+
+            # click to continue
             for _ in range(3):
                 pyautogui.click(
                     CLICK_GAME_OVER[0] + monitor["left"],
@@ -222,6 +323,8 @@ while True:
         pass
 
     if cv2.waitKey(1) & 0xFF == ord('q'):
+        save_all()
+        pyautogui.mouseUp()
         break
 
     time.sleep(0.1)

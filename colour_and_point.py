@@ -4,6 +4,8 @@ import mss
 
 sct = mss.mss()
 
+
+
 monitor = {
     "top": 190,
     "left": 354,
